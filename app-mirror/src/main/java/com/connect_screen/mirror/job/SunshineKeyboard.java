@@ -151,6 +151,11 @@ public class SunshineKeyboard {
         singleAppMode = Pref.getSingleAppMode();
     }
 
+    public static void reset() {
+        currentMetaState = 0;
+        inputManager = null;
+    }
+
     public static void handleKeyboardEvent(int modcode, boolean release, int _notUsed) {
         if(inputManager == null) {
             return;

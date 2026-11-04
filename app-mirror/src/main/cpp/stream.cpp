@@ -1774,11 +1774,26 @@ namespace stream {
     auto current_time = start_time;
 
     while (current_time - start_time < config::stream.ping_timeout) {
-      auto delta_time = current_time - start_time;
+      // 会话结束事件可能随时到来（客户端断开 / 主动取消），等待 Ping 时也要能及时退出，
+      // 否则 session::join() 会一直阻塞到 Ping 超时，进程复用后新连接会被拖慢。
+      if (session->shutdown_event->peek()) {
+        BOOST_LOG(debug) << "Session is shutting down, aborting ping wait"sv;
+        return -1;
+      }
 
-      auto msg_opt = messages->pop(config::stream.ping_timeout - delta_time);
-      if (!msg_opt) {
+      auto elapsed = std::chrono::steady_clock::now() - start_time;
+      if (elapsed >= config::stream.ping_timeout) {
         break;
+      }
+      auto delta_time = elapsed;
+      auto wait_time = std::min<std::chrono::milliseconds>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(config::stream.ping_timeout - delta_time),
+        std::chrono::milliseconds(200));
+
+      auto msg_opt = messages->pop(wait_time);
+      if (!msg_opt) {
+        current_time = std::chrono::steady_clock::now();
+        continue;
       }
 
       TUPLE_2D_REF(recv_peer, msg, *msg_opt);
@@ -1805,9 +1820,11 @@ namespace stream {
 
     safe::mail_raw_t::queue_t<video::packet_t> currentSessionVideoQueue;
   void videoThread(session_t *session) {
-//    auto fg = util::fail_guard([&]() {
-//      session::stop(*session);
-//    });
+    // 无论 video 采集循环因为什么原因退出（客户端取消、Ping 超时、编码器错误），
+    // 都要把会话标记为结束，避免进程复用时留下一个永远 RUNNING 的僵尸会话。
+    auto fg = util::fail_guard([&]() {
+      session::stop(*session);
+    });
 
     while_starting_do_nothing(session->state);
 
@@ -1840,9 +1857,9 @@ namespace stream {
     }
 
   void audioThread(session_t *session) {
-//    auto fg = util::fail_guard([&]() {
-//      session::stop(*session);
-//    });
+    auto fg = util::fail_guard([&]() {
+      session::stop(*session);
+    });
 
     while_starting_do_nothing(session->state);
 
@@ -1907,6 +1924,11 @@ namespace stream {
       // Reset input on session stop to avoid stuck repeated keys
       BOOST_LOG(debug) << "Resetting Input..."sv;
 //      input::reset(session.input);
+
+      // 清掉对本次会话视频队列的全局引用，否则下一次会话调用
+      // mail::man->queue(mail::video_packets) 时会拿到已经 stop() 的旧队列，
+      // 导致新会话完全发不出画面。
+      currentSessionVideoQueue.reset();
 
       // If this is the last session, invoke the platform callbacks
       if (--running_sessions == 0) {

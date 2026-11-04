@@ -36,6 +36,8 @@ public class State {
     public static DisplaylinkState displaylinkState = new DisplaylinkState();
     private static MediaProjection mediaProjection;
     public static MediaProjection mediaProjectionInUse;
+    // MediaProjection 的授权令牌只能用一次且很快就过期，记录拿到它的时间。
+    private static long mediaProjectionAcquiredAt;
     public static int lastSingleAppDisplay;
     public static String displaylinkDeviceName;
     public static VirtualDisplay mirrorVirtualDisplay;
@@ -215,10 +217,54 @@ public class State {
         if (newMediaProjection == null) {
             Log.d("State", "MediaProjection used");
             mediaProjection = null;
+            mediaProjectionAcquiredAt = 0;
         } else {
             Log.d("State", "MediaProjection acquired");
             mediaProjection = newMediaProjection;
             mediaProjectionInUse = newMediaProjection;
+            mediaProjectionAcquiredAt = android.os.SystemClock.elapsedRealtime();
+        }
+    }
+
+    /**
+     * 判断当前 MediaProjection 是否是「刚拿到的」。
+     * 授权令牌只能用一次，而且隔一段时间不用就会失效；
+     * 进程复用后如果直接拿上次（甚至启动时）的授权去 createVirtualDisplay，
+     * 会抛 SecurityException 直接崩溃，所以超过 5 秒就认为它已经过期。
+     */
+    public static boolean isMediaProjectionFresh() {
+        return mediaProjection != null
+                && mediaProjectionAcquiredAt > 0
+                && android.os.SystemClock.elapsedRealtime() - mediaProjectionAcquiredAt < 5000;
+    }
+
+    /**
+     * 释放已经用于创建过 VirtualDisplay 的 MediaProjection，
+     * 同时把还没用掉的、可能已经过期的 pending 授权也一并停掉。
+     * 调用方需要自己保证此时没有新的投屏授权正在等待使用。
+     */
+    public static void releaseUsedMediaProjection() {
+        MediaProjection usedProjection = mediaProjectionInUse;
+        MediaProjection pendingProjection = mediaProjection;
+        mediaProjectionInUse = null;
+        mediaProjection = null;
+        mediaProjectionAcquiredAt = 0;
+        try {
+            if (usedProjection != null) {
+                usedProjection.stop();
+            }
+        } catch (Throwable e) {
+            Log.w("State", "release MediaProjection failed", e);
+        }
+        if (pendingProjection != null && pendingProjection != usedProjection) {
+            try {
+                pendingProjection.stop();
+            } catch (Throwable e) {
+                Log.w("State", "stop pending MediaProjection failed", e);
+            }
+        }
+        if (usedProjection != null || pendingProjection != null) {
+            Log.d("State", "MediaProjection released");
         }
     }
 

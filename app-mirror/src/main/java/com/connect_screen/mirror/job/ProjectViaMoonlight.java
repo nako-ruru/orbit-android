@@ -69,15 +69,21 @@ public class ProjectViaMoonlight implements Job {
             SunshineMouse.autoRotateAndScaleForMoonlight.start(surface);
             CreateVirtualDisplay.powerOffScreen();
         } else {
-            State.mirrorVirtualDisplay = State.getMediaProjection().createVirtualDisplay("Moonlight",
-                    width,
-                    height,
-                    160,
-                    DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC,
-                    surface, null, null);
-            State.setMediaProjection(null);
-            FloatingButtonService.startForMirror();
-            CreateVirtualDisplay.powerOffScreen();
+            try {
+                State.mirrorVirtualDisplay = State.getMediaProjection().createVirtualDisplay("Moonlight",
+                        width,
+                        height,
+                        160,
+                        DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC,
+                        surface, null, null);
+                State.setMediaProjection(null);
+                FloatingButtonService.startForMirror();
+                CreateVirtualDisplay.powerOffScreen();
+            } catch (SecurityException e) {
+                // 授权令牌失效时不要崩溃，释放后等下一次重新申请授权。
+                State.log("创建虚拟显示器失败（MediaProjection 失效）: " + e.getMessage());
+                State.releaseUsedMediaProjection();
+            }
         }
     }
 
@@ -96,10 +102,18 @@ public class ProjectViaMoonlight implements Job {
         }
         mediaProjectionRequested = true;
         MirrorMainActivity mirrorMainActivity = State.getCurrentActivity();
-        if (mirrorMainActivity == null) {
-            return false;
+        if (mirrorMainActivity != null && !mirrorMainActivity.isFinishing() && !mirrorMainActivity.isDestroyed()) {
+            mirrorMainActivity.startMediaProjectionService();
+        } else {
+            // 进程复用后主界面可能已经被系统回收，这时用透明的授权 Activity
+            // 从后台拉起系统投屏弹窗，保证下一次连接仍然可以投屏。
+            Context context = State.getContext();
+            if (context == null) {
+                State.log("无法申请投屏权限：context 为空");
+                return false;
+            }
+            com.orbit.ProjectionPermissionActivity.requestProjection(context);
         }
-        mirrorMainActivity.startMediaProjectionService();
         throw new YieldException("等待用户投屏授权");
     }
 }

@@ -1,5 +1,9 @@
 #include <jni.h>
+#include <atomic>
+#include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include "logging.h"
 #include "config.h"
 #include "nvhttp.h"
@@ -25,10 +29,52 @@ static std::unique_ptr<logging::deinit_t> deinit;
 static JavaVM* jvm = nullptr;
 static jclass sunshineServerClass = nullptr;
 static jclass sunshineMouseClass = nullptr;
+
+// 当前会话的音频采样队列。
+// captureAudioLoop 和 JNI 音频读取线程会并发访问，必须加锁保护。
 static audio::sample_queue_t samples = nullptr;
+static std::mutex samplesMutex;
 
 // 声明全局变量来存储音频录制状态
 static std::thread audioRecordingThread;
+static std::mutex audioRecordingMutex;
+// 每一轮录制使用独立的令牌，避免上一轮的读取线程误认为新一轮已经开始又重新工作
+static std::shared_ptr<std::atomic<bool>> audioRecordingToken;
+
+static audio::sample_queue_t getSamples() {
+    std::lock_guard lg {samplesMutex};
+    return samples;
+}
+
+static void setSamples(audio::sample_queue_t newSamples) {
+    std::lock_guard lg {samplesMutex};
+    samples = std::move(newSamples);
+}
+
+// join 为 true 时等待读取线程退出（调用前必须确保 Java 侧已经停止 AudioRecord，
+// 否则阻塞中的 read 可能让 join 卡住）；为 false 时仅让线程自行退出。
+static void stopAudioRecordingInternal(bool join) {
+    std::thread oldThread;
+    {
+        std::lock_guard lg {audioRecordingMutex};
+        if (audioRecordingToken) {
+            audioRecordingToken->store(false);
+            audioRecordingToken.reset();
+        }
+        if (audioRecordingThread.joinable()) {
+            oldThread = std::move(audioRecordingThread);
+        }
+    }
+
+    if (!oldThread.joinable()) {
+        return;
+    }
+    if (join) {
+        oldThread.join();
+    } else {
+        oldThread.detach();
+    }
+}
 
 // 缓存常用的方法ID
 static jmethodID handleTouchPacketMethod = nullptr;
@@ -154,6 +200,10 @@ Java_com_connect_1screen_mirror_job_SunshineServer_cleanup(JNIEnv *env, jclass c
 
 JNIEXPORT void JNICALL
 Java_com_connect_1screen_mirror_job_SunshineServer_startAudioRecording(JNIEnv *env, jclass clazz, jobject audioRecord, jint framesPerPacket) {
+    // 复用进程时可能还有上一轮会话的读取线程没有退出，先让它结束，避免对
+    // 一个 joinable 的 std::thread 重新赋值导致 std::terminate。
+    stopAudioRecordingInternal(false);
+
     // 创建 AudioRecord 的全局引用，以便在线程中使用
     jobject globalAudioRecord = env->NewGlobalRef(audioRecord);
     if (globalAudioRecord == nullptr) {
@@ -169,6 +219,7 @@ Java_com_connect_1screen_mirror_job_SunshineServer_startAudioRecording(JNIEnv *e
         return;
     }
     jmethodID readMethod = env->GetMethodID(audioRecordClass, "read", "([FIII)I");
+    env->DeleteLocalRef(audioRecordClass);
 
     if (!readMethod) {
         BOOST_LOG(error) << "无法获取 AudioRecord 方法"sv;
@@ -176,8 +227,10 @@ Java_com_connect_1screen_mirror_job_SunshineServer_startAudioRecording(JNIEnv *e
         return;
     }
     
-    // 设置活动标志并启动录制线程
-    audioRecordingThread = std::thread([globalAudioRecord, readMethod, framesPerPacket, env]() {
+    std::lock_guard lg {audioRecordingMutex};
+    audioRecordingToken = std::make_shared<std::atomic<bool>>(true);
+    auto activeToken = audioRecordingToken;
+    audioRecordingThread = std::thread([globalAudioRecord, readMethod, framesPerPacket, activeToken]() {
         JNIEnv *threadEnv;
         jint result = jvm->AttachCurrentThread(&threadEnv, nullptr);
         if (result != JNI_OK) {
@@ -189,34 +242,53 @@ Java_com_connect_1screen_mirror_job_SunshineServer_startAudioRecording(JNIEnv *e
         jfloatArray buffer = threadEnv->NewFloatArray(framesPerPacket * 2); // 立体声，每帧两个通道
         
         try {
-            while (true) {
+            while (activeToken->load()) {
                 // 读取音频数据
                 jint samplesRead = threadEnv->CallIntMethod(globalAudioRecord, readMethod, buffer, 0, framesPerPacket * 2, 0);
-                
-                if (samplesRead > 0) {
-                    // 获取缓冲区数据
-                    jfloat *audioData = threadEnv->GetFloatArrayElements(buffer, nullptr);
-                    if (audioData) {
-                        // 将音频数据转换为 std::vector<float>
-                        std::vector<float> audioSamples(audioData, audioData + samplesRead);
-                        
-                        // 将音频数据传递给 Sunshine 的音频处理系统
-                        if (samples) {
-                            samples->raise(std::move(audioSamples));
-                        }
 
-                        // 释放缓冲区
-                        threadEnv->ReleaseFloatArrayElements(buffer, audioData, JNI_ABORT);
+                if (!activeToken->load()) {
+                    break;
+                }
+
+                if (samplesRead > 0) {
+                    auto currentSamples = getSamples();
+                    if (currentSamples) {
+                        // 获取缓冲区数据
+                        jfloat *audioData = threadEnv->GetFloatArrayElements(buffer, nullptr);
+                        if (audioData) {
+                            // 将音频数据转换为 std::vector<float>
+                            std::vector<float> audioSamples(audioData, audioData + samplesRead);
+
+                            // 将音频数据传递给 Sunshine 的音频处理系统
+                            currentSamples->raise(std::move(audioSamples));
+
+                            // 释放缓冲区
+                            threadEnv->ReleaseFloatArrayElements(buffer, audioData, JNI_ABORT);
+                        }
                     }
+                } else if (samplesRead < 0) {
+                    // AudioRecord 已被停止（或者出错），直接结束读取线程
+                    BOOST_LOG(info) << "音频读取已结束，返回值: "sv << samplesRead;
+                    break;
                 }
             }
         } catch (...) {
             BOOST_LOG(error) << "音频录制过程中发生异常"sv;
         }
 
+        if (buffer != nullptr) {
+            threadEnv->DeleteLocalRef(buffer);
+        }
+        threadEnv->DeleteGlobalRef(globalAudioRecord);
+
         // 分离线程
         jvm->DetachCurrentThread();
     });
+}
+
+JNIEXPORT void JNICALL
+Java_com_connect_1screen_mirror_job_SunshineServer_stopAudioRecording(JNIEnv *env, jclass clazz) {
+    stopAudioRecordingInternal(true);
 }
 
 JNIEXPORT void JNICALL
@@ -302,7 +374,6 @@ namespace sunshine_callbacks {
         jmethodID createVirtualDisplayMethod = env->GetStaticMethodID(sunshineServerClass, "createVirtualDisplay", "(IIIILandroid/view/Surface;Z)V");
         if (createVirtualDisplayMethod == nullptr) {
             BOOST_LOG(error) << "找不到 createVirtualDisplay 方法"sv;
-            jvm->DetachCurrentThread();
             return;
         }
 
@@ -313,7 +384,8 @@ namespace sunshine_callbacks {
             env->ExceptionClear();
         }
 
-        jvm->DetachCurrentThread();
+        // 调用方(captureVideoLoop)的线程本来就是 Attach 状态，这里不能 Detach。
+        // 否则会销毁该线程的 local ref 表，后面 DeleteLocalRef(javaSurface) 会拿到失效引用而 abort。
     }
 
     void stopVirtualDisplay() {
@@ -336,7 +408,6 @@ namespace sunshine_callbacks {
         jmethodID stopVirtualDisplayMethod = env->GetStaticMethodID(sunshineServerClass, "stopVirtualDisplay", "()V");
         if (stopVirtualDisplayMethod == nullptr) {
             BOOST_LOG(error) << "找不到 stopVirtualDisplay 方法"sv;
-            jvm->DetachCurrentThread();
             return;
         }
 
@@ -347,7 +418,7 @@ namespace sunshine_callbacks {
             env->ExceptionClear();
         }
 
-        jvm->DetachCurrentThread();
+        // 同上：调用线程(captureVideoLoop)本来就 Attach 着，Detach 会让后续 local ref 失效。
     }
     void resizeVirtualDisplay(JNIEnv *env, jint width, jint height, jobject surface) {
         if (jvm == nullptr) {
@@ -701,17 +772,37 @@ namespace sunshine_callbacks {
         if (format) { AMediaFormat_delete(format); }
 
         // 最终解绑安全检查
-        if (jvm->GetEnv((void**)&env, JNI_VERSION_1_6) == JNI_EDETACHED) {
+        bool was_detached = jvm->GetEnv((void**)&env, JNI_VERSION_1_6) == JNI_EDETACHED;
+        if (was_detached) {
             jvm->AttachCurrentThread(&env, nullptr);
         }
-        if (javaSurface) { env->DeleteLocalRef(javaSurface); }
+        // 重新 Attach 后 local ref 表是全新的，之前拿到的 javaSurface 已经失效，不能再删；
+        // 线程 Detach 时这些 local ref 会被自动释放。
+        if (javaSurface && !was_detached) { env->DeleteLocalRef(javaSurface); }
 
         jvm->DetachCurrentThread();
     }
 
     void captureAudioLoop(void *channel_data, safe::mail_t mail, const audio::config_t& config) {
-        samples = std::make_shared<audio::sample_queue_t::element_type>(30);
-        encodeThread(samples, config, channel_data);
+        auto shutdown_event = mail->event<bool>(mail::shutdown);
+
+        auto session_samples = std::make_shared<audio::sample_queue_t::element_type>(30);
+        setSamples(session_samples);
+
+        // encodeThread 会一直阻塞在 samples->pop() 上，必须等会话结束时主动 stop 队列，
+        // 否则 session::join() 永远等不到 audioThread 退出，整个 RTSP 服务都会被卡死。
+        std::thread encoderThread {[session_samples, config, channel_data]() {
+            encodeThread(session_samples, config, channel_data);
+        }};
+
+        shutdown_event->view();
+
+        session_samples->stop();
+        if (encoderThread.joinable()) {
+            encoderThread.join();
+        }
+
+        setSamples(nullptr);
     }
 
     float from_netfloat(netfloat f) {
