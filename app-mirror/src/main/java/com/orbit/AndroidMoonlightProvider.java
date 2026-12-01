@@ -50,6 +50,7 @@ public class AndroidMoonlightProvider implements ViewerProvider {
 
     @Override
     public void connectRemote(String sunshineAddr, String localIp) throws Exception {
+        Log.i("MoonlightProvider", "connectRemote sunshineAddr=" + sunshineAddr + " localIp=" + localIp);
         ComputerDetails.AddressTuple addressTuple = createAddressTuple(sunshineAddr);
         NvHTTP httpConn = createNvHTTP(addressTuple, localIp);
         NvApp app = httpConn.getAppByName("Desktop");
@@ -77,12 +78,20 @@ public class AndroidMoonlightProvider implements ViewerProvider {
 
     @Override
     public boolean paired(String sunshineAddr, String localIp) throws Exception {
-        NvHTTP httpConn = createNvHTTP(sunshineAddr, localIp);
-        return paired(httpConn);
+        try {
+            NvHTTP httpConn = createNvHTTP(sunshineAddr, localIp);
+            boolean r = paired(httpConn);
+            Log.i("MoonlightProvider", "paired(" + sunshineAddr + ")=" + r);
+            return r;
+        } catch (Exception e) {
+            Log.e("MoonlightProvider", "paired EXC addr=" + sunshineAddr, e);
+            throw e;
+        }
     }
 
     @Override
     public void pin(String sunshineAddr, String pin, String localIp) throws Exception {
+        Log.i("MoonlightProvider", "pin sunshineAddr=" + sunshineAddr + " pin=" + pin);
         new Thread(() -> {
             try {
                 NvHTTP httpConn = createNvHTTP(sunshineAddr, localIp);
@@ -91,8 +100,9 @@ public class AndroidMoonlightProvider implements ViewerProvider {
                 ComputerDetails computerDetails = httpConn.getComputerDetails(true);
                 computerDetails.serverCert = pm.getPairedCert();
                 new ComputerDatabaseManager(this.context).updateComputer(computerDetails);
+                Log.i("MoonlightProvider", "pin DONE OK addr=" + sunshineAddr);
             } catch (Exception ex) {
-                Log.e("TAG", "pin: ", ex);
+                Log.e("MoonlightProvider", "pin EXC addr=" + sunshineAddr, ex);
             }
         }).start();
     }
@@ -117,9 +127,9 @@ public class AndroidMoonlightProvider implements ViewerProvider {
     private ComputerDetails.AddressTuple createAddressTuple(String addr) {
         int port;
         String sunshineIp;
-        Matcher matcher = Pattern.compile(":\\d+$", 0).matcher(addr);
+        Matcher matcher = Pattern.compile(":(\\d+)$", 0).matcher(addr);
         if(matcher.find()) {
-            port = Integer.parseInt(matcher.group(0));
+            port = Integer.parseInt(matcher.group(1));
             sunshineIp = addr.substring(0, matcher.start());
         } else {
             port = 47989;
@@ -134,6 +144,14 @@ public class AndroidMoonlightProvider implements ViewerProvider {
             @Override
             public void connectionStarted() {
                 Aar.onConnectionStarted();
+            }
+
+            @Override
+            public void connectionTerminated(int errorCode) {
+                // 异常断流时 Game 只弹对话框、不 finish（只有 GRACEFUL_TERMINATION 才 finish），
+                // ActivityResultLauncher 回调不会触发。必须在这里通知 Go，
+                // 否则 monitorSession 不结束、Game 不销毁、下次连接复用卡死。
+                Aar.onConnectionTerminated(errorCode);
             }
         };
         ComputerManagerService.ComputerManagerBinder mockBinder = new ComputerManagerService().new ComputerManagerBinder() {

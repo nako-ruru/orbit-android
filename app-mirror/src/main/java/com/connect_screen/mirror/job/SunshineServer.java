@@ -29,7 +29,8 @@ public class SunshineServer {
     public static native void setPkeyPath(String path);
     public static native void setCertPath(String path);
     public static native void setFileStatePath(String path);
-    
+    public static native void setHttpPort(int port);
+
     // 添加新的回调方法，当需要 PIN 码时被 C++ 代码调用
     public static void onPinRequested() {
         // 使用 Handler 将回调切换到主线程

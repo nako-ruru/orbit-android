@@ -33,3 +33,10 @@ local.properties
 /app-mirror/src/main/assets/daemon.yml
 /app-mirror/src/main/assets/filetransfer.yml
 /.kotlin
+/.openidea
+
+# IDE 生成的元数据（Eclipse/Clangd）
+.classpath
+.project
+.settings/
+.clangd

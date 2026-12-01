@@ -124,6 +124,11 @@ Java_com_connect_1screen_mirror_job_SunshineServer_setFileStatePath(JNIEnv *env,
 }
 
 JNIEXPORT void JNICALL
+Java_com_connect_1screen_mirror_job_SunshineServer_setHttpPort(JNIEnv *env, jclass clazz, jint port) {
+    config::sunshine.port = (std::uint16_t) port;
+}
+
+JNIEXPORT void JNICALL
 Java_com_connect_1screen_mirror_job_SunshineServer_submitPin(JNIEnv *env, jclass clazz, jstring pin) {
     const char *pinStr = env->GetStringUTFChars(pin, nullptr);
     nvhttp::pin(pinStr, "some-moonlight");
