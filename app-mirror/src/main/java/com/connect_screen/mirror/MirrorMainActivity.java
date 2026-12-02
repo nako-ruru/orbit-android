@@ -116,12 +116,10 @@ public class MirrorMainActivity extends AppCompatActivity implements IMainActivi
             ensureAccessiblityServiceStarted();
         }
 
-        // 检查 SunshineService 是否已经在运行，如果没有运行才启动
-        if (SunshineService.instance == null) {
-            startMediaProjectionService();
-        } else {
-            State.log("SunshineService 服务已在运行");
-        }
+        // 投屏授权改为「有连接请求时再申请」：
+        // 以前 App 一启动就申请一次，连接时又因为令牌过期再申请一次，
+        // 用户会连续看到两次授权弹窗。SunshineService 会在真正拿到授权后按需启动。
+        State.log("投屏授权改为按需申请，启动时不再主动弹出");
         
         Shizuku.addRequestPermissionResultListener(REQUEST_PERMISSION_RESULT_LISTENER);
 

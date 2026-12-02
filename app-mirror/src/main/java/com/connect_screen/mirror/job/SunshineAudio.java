@@ -26,6 +26,7 @@ import java.lang.ref.Reference;
 public class SunshineAudio {
     private static boolean audioPermissionRequested;
     private static boolean isMuted = false;
+    private static AudioRecord playbackCaptureRecord;
     private static AudioManager.OnAudioFocusChangeListener volumeChangeListener;
     public static boolean sendAudio(Context context, int packetDuration) throws YieldException {
         if (shouldUseShizukuAudio()) {
@@ -150,6 +151,7 @@ public class SunshineAudio {
                     .setBufferSizeInBytes(bufferSize)
                     .build();
             audioRecord.startRecording();
+            playbackCaptureRecord = audioRecord;
 
             // 将 AudioRecord 传递给 SunshineServer 进行处理
             SunshineServer.startAudioRecording(audioRecord, framesPerPacket);
@@ -183,6 +185,19 @@ public class SunshineAudio {
             } catch (RemoteException e) {
                 // ignore
             }
+        }
+        if (playbackCaptureRecord != null) {
+            try {
+                playbackCaptureRecord.stop();
+            } catch (Throwable e) {
+                // ignore
+            }
+            try {
+                playbackCaptureRecord.release();
+            } catch (Throwable e) {
+                // ignore
+            }
+            playbackCaptureRecord = null;
         }
         if (isMuted && context != null) {
             State.log("恢复音量");

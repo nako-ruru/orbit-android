@@ -19,6 +19,10 @@ public class SunshineServer {
     public static String suppressPin;
     public static String pinCandidate;
 
+    // 是否有一次 Moonlight 会话正在占用 Java 侧的虚拟显示器/音频等资源。
+    // native 线程和主线程都会访问，使用 volatile 保证可见性。
+    private static volatile boolean sessionActive = false;
+
     static {
         System.loadLibrary("sunshine");
     }
@@ -81,6 +85,7 @@ public class SunshineServer {
     // width always > height, as it is a landscape mode
     public static void createVirtualDisplay(int width, int height, int frameRate, int packetDuration, Surface surface, boolean shouldMute) {
         suppressPin = null;
+        sessionActive = true;
         Context context = State.getContext();
         if (context == null) {
             return;
@@ -96,21 +101,17 @@ public class SunshineServer {
 
 
     public static void stopVirtualDisplay() {
-        Log.e("Finder", "stopVirtualDisplay called!", new Throwable());
+        if (!sessionActive) {
+            Log.i("SunshineServer", "stopVirtualDisplay 被重复调用，忽略");
+            return;
+        }
+        sessionActive = false;
         new Handler(Looper.getMainLooper()).post(() -> {
-            State.log("停止 Moonlight 投屏");
-            CreateVirtualDisplay.powerOnScreen();
-            CreateVirtualDisplay.restoreAspectRatio();
-            if (SunshineMouse.autoRotateAndScaleForMoonlight != null) {
-                SunshineMouse.autoRotateAndScaleForMoonlight.stop();
-                SunshineMouse.autoRotateAndScaleForMoonlight = null;
+            // 如果在清理任务执行前客户端又发起了新的会话，则不要清掉新会话的状态
+            if (sessionActive) {
+                return;
             }
-            if (State.mirrorVirtualDisplay != null) {
-                State.mirrorVirtualDisplay.release();
-                State.mirrorVirtualDisplay = null;
-            }
-            Context context = State.getContext();
-            ExitAll.execute(context, true);
+            StreamingSessionCleanup.cleanupMoonlightSession();
         });
     }
 
@@ -140,6 +141,9 @@ public class SunshineServer {
 
     // 添加新方法用于启动音频录制
     public static native void startAudioRecording(Object audioRecord, int framesPerPacket);
+
+    // 停止 native 侧的音频读取线程（进程复用时必须调用，否则音频线程会一直活着）
+    public static native void stopAudioRecording();
 
     public static native void enableH265();
 

@@ -122,6 +122,16 @@ public class SunshineMouse {
     }
 
 
+    public static void reset() {
+        pointers.clear();
+        bufferedMove.clear();
+        gesture.clear();
+        singlePoint = null;
+        inputManager = null;
+        autoRotateAndScaleForMoonlight = null;
+    }
+
+
     private static class Point {
         public float x = 0;
         public float y = 0;

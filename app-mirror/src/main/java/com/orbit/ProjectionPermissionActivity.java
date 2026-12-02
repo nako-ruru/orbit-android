@@ -22,6 +22,19 @@ import com.connect_screen.mirror.SunshineService;
 import com.connect_screen.mirror.job.ExitAll;
 
 public class ProjectionPermissionActivity extends AppCompatActivity {
+    /**
+     * 在没有前台 Activity（例如已经结束过一次投屏、但进程仍然存活）时，
+     * 用这个透明 Activity 从后台拉起系统的投屏授权弹窗。
+     */
+    public static void requestProjection(Context context) {
+        if (context == null) {
+            return;
+        }
+        Intent intent = new Intent(context, ProjectionPermissionActivity.class);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        context.startActivity(intent);
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -101,6 +114,7 @@ public class ProjectionPermissionActivity extends AppCompatActivity {
                             }, null);
                             State.resumeJob();
                         }
+                        finish();
                     } else {
                         State.log("用户拒绝了投屏权限");
                         State.resumeJob();

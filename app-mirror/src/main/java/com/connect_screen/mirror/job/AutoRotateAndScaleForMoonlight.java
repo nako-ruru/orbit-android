@@ -284,17 +284,24 @@ public class AutoRotateAndScaleForMoonlight {
                 }
                 android.util.Log.i("AutoRotateAndScaleForMoonlight", "isLandscape: " + isLandscape);
                 Surface targetSurface = isLandscape ? landscapeInputSurface : portraitInputSurface;
-                State.mirrorVirtualDisplay = State.getMediaProjection().createVirtualDisplay(
-                        virtualDisplayArgs.virtualDisplayName,
-                        isLandscape ? virtualDisplayArgs.width : virtualDisplayArgs.height,
-                        isLandscape ? virtualDisplayArgs.height : virtualDisplayArgs.width,
-                        virtualDisplayArgs.dpi,
-                        DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC,
-                        targetSurface,
-                        null,
-                        null);
-                State.setMediaProjection(null);
-                FloatingButtonService.startForMirror();
+                try {
+                    State.mirrorVirtualDisplay = State.getMediaProjection().createVirtualDisplay(
+                            virtualDisplayArgs.virtualDisplayName,
+                            isLandscape ? virtualDisplayArgs.width : virtualDisplayArgs.height,
+                            isLandscape ? virtualDisplayArgs.height : virtualDisplayArgs.width,
+                            virtualDisplayArgs.dpi,
+                            DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC,
+                            targetSurface,
+                            null,
+                            null);
+                    State.setMediaProjection(null);
+                    FloatingButtonService.startForMirror();
+                } catch (SecurityException e) {
+                    // 授权令牌已被使用或超时（进程复用后常见），不能再拿它创建 VirtualDisplay。
+                    // 这里兜底释放并记录，避免整个 App 因未捕获异常直接崩溃。
+                    State.log("创建虚拟显示器失败（MediaProjection 失效）: " + e.getMessage());
+                    State.releaseUsedMediaProjection();
+                }
             }
 
         });

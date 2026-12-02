@@ -247,6 +247,23 @@ public class CreateVirtualDisplay {
         return flags;
     }
 
+    /**
+     * 断开投屏时使用：只停掉「熄屏期间」注册的音量键监听，
+     * 不改变屏幕电源状态（不点亮、也不关闭），保持和断开前完全一致。
+     */
+    public static void stopScreenOffListenerOnly() {
+        if (State.floatingButtonService != null) {
+            State.floatingButtonService.resetButtonVisibility();
+        }
+        if (State.userService != null) {
+            try {
+                State.userService.stopListenVolumeKey();
+            } catch (Throwable e) {
+                State.log("停止音量键监听失败: " + e);
+            }
+        }
+    }
+
     public static void powerOnScreen() {
         if (State.floatingButtonService != null) {
             State.floatingButtonService.resetButtonVisibility();
