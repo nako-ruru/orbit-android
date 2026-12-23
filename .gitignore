@@ -40,3 +40,6 @@ local.properties
 .project
 .settings/
 .clangd
+
+# local test credentials (never commit)
+/.secrets.local.yml
