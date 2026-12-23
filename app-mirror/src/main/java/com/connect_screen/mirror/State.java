@@ -154,6 +154,10 @@ public class State {
         if (currentJob != null) {
             if (currentActivity != null && currentActivity.get() != null) {
                 State.log("当前任务 " + currentJob.getClass().getSimpleName() + " 正在进行中");
+            } else {
+                // 任务 Yield 后无人 resume（Activity 已回收），会永久占住 currentJob，
+                // 让后续所有连接静默失效。这里必须留日志，否则完全不可见。
+                State.log("任务 " + currentJob.getClass().getSimpleName() + " 滞留中（Activity 已回收且无人恢复），跳过新任务 " + job.getClass().getSimpleName());
             }
             return;
         }
@@ -169,6 +173,18 @@ public class State {
             State.log("任务 " + job.getClass().getSimpleName() + " 启动失败");
             String stackTrace = android.util.Log.getStackTraceString(e);
             State.log("堆栈跟踪: " + stackTrace);
+            currentJob = null;
+        }
+    }
+
+    /**
+     * 会话结束时丢弃滞留的任务。
+     * 任务在 YieldException 后依赖 resumeJob 恢复，但若授权未兑现且 Activity 已回收，
+     * 就永远没人恢复它，currentJob 会一直占位，导致之后每次连接都被 startNewJob 静默跳过。
+     */
+    public static void discardCurrentJob(String reason) {
+        if (currentJob != null) {
+            State.log("丢弃滞留任务 " + currentJob.getClass().getSimpleName() + "（" + reason + "）");
             currentJob = null;
         }
     }
@@ -239,6 +255,20 @@ public class State {
     }
 
     /**
+     * 判断当前 MediaProjection 令牌是否「还能拿去创建 VirtualDisplay」。
+     * AOSP 的 MediaProjection 令牌在 5 分钟内不使用就会被系统回收，
+     * 进程复用后如果直接拿几分钟前的旧授权去 createVirtualDisplay，
+     * 会抛 SecurityException（Don't re-use the resultData）。
+     * 这里用 4 分钟作为安全阈值：既覆盖「授权后马上用」的正常路径，
+     * 又能在令牌被系统回收前主动判定失效、重新申请。
+     */
+    public static boolean isMediaProjectionUsable() {
+        return mediaProjection != null
+                && mediaProjectionAcquiredAt > 0
+                && android.os.SystemClock.elapsedRealtime() - mediaProjectionAcquiredAt < 4 * 60 * 1000L;
+    }
+
+    /**
      * 释放已经用于创建过 VirtualDisplay 的 MediaProjection，
      * 同时把还没用掉的、可能已经过期的 pending 授权也一并停掉。
      * 调用方需要自己保证此时没有新的投屏授权正在等待使用。
@@ -305,6 +335,13 @@ public class State {
         State.uiState.setValue(newUiState);
     }
 
+    private static Context appContext;
+
+    /** 由 OrbitApplication 在 onCreate 里注入，作为最后的 Context 兜底。 */
+    public static void setAppContext(Context context) {
+        appContext = context;
+    }
+
     public static Context getContext() {
         if (currentActivity != null && currentActivity.get() != null) {
             return currentActivity.get();
@@ -312,7 +349,9 @@ public class State {
         if (SunshineService.instance != null) {
             return SunshineService.instance;
         }
-        return null;
+        // 后台且 SunshineService 未启动时（例如 app 刚重启），
+        // 没有兜底会让 createVirtualDisplay 静默失败、投屏授权框永远弹不出来。
+        return appContext;
     }
 
     private static final Object BIND_LOCK = new Object();

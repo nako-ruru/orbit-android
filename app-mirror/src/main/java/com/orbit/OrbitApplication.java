@@ -36,7 +36,14 @@ public class OrbitApplication  extends Application {
 
     private boolean isInitialized;
     public static Reference<Activity> activity;
+    /** 最近一次 resumed 的 Activity（stopped/destroyed 时清空），用于判断 App 是否在前台。 */
+    private static volatile Activity visibleActivity;
     private static AndroidClipboardProvider clipboardProvider;
+
+    /** App 当前是否有处于前台（resumed）的 Activity。 */
+    public static boolean hasVisibleActivity() {
+        return visibleActivity != null;
+    }
 
     @Override
     public void onCreate() {
@@ -60,6 +67,7 @@ public class OrbitApplication  extends Application {
             @Override
             public void onActivityResumed(@NonNull Activity activity) {
                 Log.i("OrbitApplication", "onActivityResumed: " + activity);
+                visibleActivity = activity;
             }
 
             @Override
@@ -70,6 +78,9 @@ public class OrbitApplication  extends Application {
             @Override
             public void onActivityStopped(@NonNull Activity activity) {
                 Log.i("OrbitApplication", "onActivityStopped: " + activity);
+                if (visibleActivity == activity) {
+                    visibleActivity = null;
+                }
             }
 
             @Override
@@ -80,9 +91,15 @@ public class OrbitApplication  extends Application {
             @Override
             public void onActivityDestroyed(@NonNull Activity activity) {
                 Log.i("OrbitApplication", "onActivityDestroyed: " + activity);
+                if (visibleActivity == activity) {
+                    visibleActivity = null;
+                }
             }
         });
 
+
+        // 给 State.getContext() 一个进程级兜底（后台、无 Activity、无 SunshineService 时）
+        com.connect_screen.mirror.State.setAppContext(this);
 
         // 1. 注册驱动 (驱动持有 ApplicationContext 是安全的)
         Aar.registerWebViewDriver(new AndroidWebViewProvider(this));
@@ -98,8 +115,28 @@ public class OrbitApplication  extends Application {
         startKeepAliveService();
     }
 
-    public static void test(Context context, String id) {
-        clipboardProvider.watch0();
+    /**
+     * 转屏上报分辨率的等比缩放：客户端（Moonlight/19 的 VAAPI）解码器实测上限 2048，
+     * 且建连时请求的流就是 864x1920（长边 1920）。手机物理分辨率（如 3200x1440）
+     * 直接上报会让客户端解码失败 → 黑屏 + 无限 IDR 风暴。
+     * 两边乘同一个系数等比缩（保比例），长边压到 ≤1920，再向下 16 对齐（编码器要求）。
+     *
+     * @return {width, height}
+     */
+    private static int[] scaledToClientLimit(int w, int h) {
+        int longSide = Math.max(w, h);
+        if (longSide > 1920) {
+            float scale = 1920f / longSide;
+            w = Math.round(w * scale);
+            h = Math.round(h * scale);
+        }
+        // 16 对齐（向下取整，且不把边长对到 0）
+        w = Math.max(16, w / 16 * 16);
+        h = Math.max(16, h / 16 * 16);
+        return new int[]{w, h};
+    }
+
+    public static void test(Context context, String id) {        clipboardProvider.watch0();
         Aar.registerTunProvider(ExceptionProxyUtils.wrapWithStackMessageException(PrivNetworkProvider.class, new AndroidPrivNetworkProvider(context)));
 
         new Thread(ThrowingRunnable.sneaky(() -> {
@@ -117,14 +154,23 @@ public class OrbitApplication  extends Application {
                         android.graphics.Point size = new android.graphics.Point();
                         defaultDisplay.getRealSize(size);
                         String orientation = uri.substring("/api/orientation/".length());
-                        switch (orientation.toUpperCase()) {
-                            case "LANDSCAPE":
-                                SunshineServer.raiseResolutionChange(size.x, size.y);
-                                break;
-                            case "PORTRAIT":
-                                SunshineServer.raiseResolutionChange(size.y, size.x);
-                                break;
+                        int[] target;
+                        // 语义：横竖屏 = "客户端想用什么姿势看"，不是"命令手机旋转"。
+                        // 手机当前横竖无关紧要（getRealSize 只取屏幕长宽比），
+                        // 画布方向完全由请求决定：LANDSCAPE 恒横、PORTRAIT 恒竖。
+                        boolean wantLandscape = "LANDSCAPE".equalsIgnoreCase(orientation);
+                        boolean wantPortrait = "PORTRAIT".equalsIgnoreCase(orientation);
+                        if (!wantLandscape && !wantPortrait) {
+                            return NanoHTTPD.newFixedLengthResponse(Response.Status.METHOD_NOT_ALLOWED, "text/plain", "");
                         }
+                        int longSide = Math.max(size.x, size.y);
+                        int shortSide = Math.min(size.x, size.y);
+                        target = scaledToClientLimit(
+                                wantLandscape ? longSide : shortSide,
+                                wantLandscape ? shortSide : longSide);
+                        Log.i("OrbitApplication", "orientation " + orientation + " 上报 " + target[0] + "x" + target[1]
+                                + "（手机物理 " + size.x + "x" + size.y + "，客户端解码上限 1920）");
+                        SunshineServer.raiseResolutionChange(target[0], target[1]);
                         return NanoHTTPD.newFixedLengthResponse(  Response.Status.NO_CONTENT,   "text/plain","")  ;
                     }
                     return NanoHTTPD.newFixedLengthResponse(Response.Status.METHOD_NOT_ALLOWED, "text/plain", "");

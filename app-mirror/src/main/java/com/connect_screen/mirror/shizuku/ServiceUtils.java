@@ -31,6 +31,7 @@ import rikka.shizuku.ShizukuBinderWrapper;
 import rikka.shizuku.SystemServiceHelper;
 
 import java.util.List;
+import java.util.function.Supplier;
 
 public class ServiceUtils {
     private static final int WINDOWING_MODE_FULLSCREEN = 1;
@@ -44,22 +45,40 @@ public class ServiceUtils {
     private static IPackageManager packageManager;
     private static IAudioService audioManager;
 
+    /**
+     * 绑定一个系统服务。单个服务绑定失败（如隐藏 API 被系统拦截、服务在该版本不存在）
+     * 只让这一个服务保持 null，不拖垮其余服务，更不向调用方抛出——
+     * 调用方拿到 null 走各自的降级路径。
+     */
+    private static <T> T bindQuietly(String serviceName, Supplier<T> binder) {
+        try {
+            return binder.get();
+        } catch (Throwable t) {
+            State.log("Shizuku 绑定服务失败 " + serviceName + ": " + t);
+            return null;
+        }
+    }
+
     private static void initWithShizuku() {
         if (!ShizukuUtils.hasPermission()) {
             return;
         }
-        activityTaskManager = IActivityTaskManager.Stub.asInterface(new ShizukuBinderWrapper(SystemServiceHelper.getSystemService("activity_task")));
-        activityManager = IActivityManager.Stub.asInterface(new ShizukuBinderWrapper(SystemServiceHelper.getSystemService(Context.ACTIVITY_SERVICE)));
-        windowManager = IWindowManager.Stub.asInterface(new ShizukuBinderWrapper(SystemServiceHelper.getSystemService(Context.WINDOW_SERVICE)));
-        displayManager = IDisplayManager.Stub.asInterface(new ShizukuBinderWrapper(SystemServiceHelper.getSystemService(Context.DISPLAY_SERVICE)));
-        inputManager = IInputManager.Stub.asInterface(new ShizukuBinderWrapper(SystemServiceHelper.getSystemService(Context.INPUT_SERVICE)));
-        try {
-            permissionManager = IPermissionManager.Stub.asInterface(new ShizukuBinderWrapper(SystemServiceHelper.getSystemService("permissionmgr")));
-        } catch(Throwable e) {
-            // ignore;
-        }
-        packageManager = IPackageManager.Stub.asInterface(new ShizukuBinderWrapper(SystemServiceHelper.getSystemService("package")));
-        audioManager = IAudioService.Stub.asInterface(new ShizukuBinderWrapper(SystemServiceHelper.getSystemService(Context.AUDIO_SERVICE)));
+        activityTaskManager = bindQuietly("activity_task", () ->
+                IActivityTaskManager.Stub.asInterface(new ShizukuBinderWrapper(SystemServiceHelper.getSystemService("activity_task"))));
+        activityManager = bindQuietly(Context.ACTIVITY_SERVICE, () ->
+                IActivityManager.Stub.asInterface(new ShizukuBinderWrapper(SystemServiceHelper.getSystemService(Context.ACTIVITY_SERVICE))));
+        windowManager = bindQuietly(Context.WINDOW_SERVICE, () ->
+                IWindowManager.Stub.asInterface(new ShizukuBinderWrapper(SystemServiceHelper.getSystemService(Context.WINDOW_SERVICE))));
+        displayManager = bindQuietly(Context.DISPLAY_SERVICE, () ->
+                IDisplayManager.Stub.asInterface(new ShizukuBinderWrapper(SystemServiceHelper.getSystemService(Context.DISPLAY_SERVICE))));
+        inputManager = bindQuietly(Context.INPUT_SERVICE, () ->
+                IInputManager.Stub.asInterface(new ShizukuBinderWrapper(SystemServiceHelper.getSystemService(Context.INPUT_SERVICE))));
+        permissionManager = bindQuietly("permissionmgr", () ->
+                IPermissionManager.Stub.asInterface(new ShizukuBinderWrapper(SystemServiceHelper.getSystemService("permissionmgr"))));
+        packageManager = bindQuietly("package", () ->
+                IPackageManager.Stub.asInterface(new ShizukuBinderWrapper(SystemServiceHelper.getSystemService("package"))));
+        audioManager = bindQuietly(Context.AUDIO_SERVICE, () ->
+                IAudioService.Stub.asInterface(new ShizukuBinderWrapper(SystemServiceHelper.getSystemService(Context.AUDIO_SERVICE))));
     }
 
     /**
@@ -90,6 +109,11 @@ public class ServiceUtils {
     public static int startActivity(Intent intent, ActivityOptions options) {
         if (activityManager == null) {
             initWithShizuku();
+        }
+        if (activityManager == null) {
+            // Shizuku 不可用或 activity 服务绑定失败：明确返回失败，调用方走自己的降级路径
+            State.log("startActivity 跳过：activityManager 未就绪");
+            return -1;
         }
 
         try {

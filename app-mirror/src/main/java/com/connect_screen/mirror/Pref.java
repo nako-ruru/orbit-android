@@ -27,6 +27,7 @@ public class Pref {
     public static final String KEY_USE_BLACK_IMAGE = "use_black_image";
     public static final String KEY_PREVENT_AUTO_LOCK = "prevent_auto_lock";
     public static final String KEY_DISABLE_REMOTE_SUBMIX = "disable_remote_submix";
+ public static final String KEY_MUTE_LOCAL_AUDIO_ON_STREAM = "mute_local_audio_on_stream";
     public static boolean doNotAutoStartMoonlight;
 
     public static boolean getAutoRotate() {
@@ -115,6 +116,15 @@ public class Pref {
 
     public static boolean getDisableRemoteSubmix() {
         return getBoolean(KEY_DISABLE_REMOTE_SUBMIX, false);
+    }
+
+    /**
+     * 串流期间是否静音手机本机声音（被控方独立控制）。
+     * 默认 false = 保留本机声音：串流的同时手机自己继续外放（如抖音直播），
+     * 不抢占音频焦点、不改动系统音量。
+     */
+    public static boolean getMuteLocalAudioOnStream() {
+        return getBoolean(KEY_MUTE_LOCAL_AUDIO_ON_STREAM, false);
     }
 
     private static String getString(String key, String defaultValue) {

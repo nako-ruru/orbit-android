@@ -41,6 +41,13 @@ public class SunshineAudio {
             if (sendAudioUseNormalPermission(context, packetDuration)) {
                 return true;
             }
+            // 被控方独立配置：串流时是否静音本机声音。
+            // 默认 false = 保留本机声音（不改系统音量、不抢音频焦点），
+            // 用户可边串流边听本机抖音/直播；需要旧行为时把配置置 true。
+            if (!Pref.getMuteLocalAudioOnStream()) {
+                State.log("本地声音配置=保留：串流期间不静音手机");
+                return false;
+            }
             // 检查音频设置权限
             if (context.checkSelfPermission(android.Manifest.permission.MODIFY_AUDIO_SETTINGS)
                     != android.content.pm.PackageManager.PERMISSION_GRANTED) {

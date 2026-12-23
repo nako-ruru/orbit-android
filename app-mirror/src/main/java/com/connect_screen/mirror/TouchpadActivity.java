@@ -479,14 +479,27 @@ public class TouchpadActivity extends AppCompatActivity {
 
     // 添加执行返回手势的方法
     public static void performBackGesture(IInputManager inputManager, int displayId) {
-        if (inputManager != null) {
-            injectKeyEvent(inputManager, displayId, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK, 0, 0, INJECT_INPUT_EVENT_MODE_ASYNC);
-            injectKeyEvent(inputManager, displayId, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK, 0, 0, INJECT_INPUT_EVENT_MODE_ASYNC);
-            return;
+        // 通道1：Shizuku 注入。inputManager 绑得上 ≠ 注入能成功（隐藏 API 会在
+        // KeyEvent.setDisplayId 等处拦），失败必须落到通道2，不能 catch 完就吞掉。
+        try {
+            if (inputManager != null) {
+                injectKeyEvent(inputManager, displayId, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK, 0, 0, INJECT_INPUT_EVENT_MODE_ASYNC);
+                injectKeyEvent(inputManager, displayId, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK, 0, 0, INJECT_INPUT_EVENT_MODE_ASYNC);
+                return;
+            }
+        } catch (Throwable e) {
+            Log.e(TAG, "Shizuku 注入返回键失败，回退无障碍: " + e);
         }
-        TouchpadAccessibilityService accessibilityService = TouchpadAccessibilityService.getInstance();
-        if (accessibilityService != null) {
-            accessibilityService.performBackGesture(displayId);
+        // 通道2：无障碍全局返回（Shizuku 不可用/注入被拦时的正路）
+        try {
+            TouchpadAccessibilityService accessibilityService = TouchpadAccessibilityService.getInstance();
+            if (accessibilityService != null) {
+                accessibilityService.performBackGesture(displayId);
+            } else {
+                State.log("返回键注入失败：Shizuku 通道不可用，且无障碍服务未连接");
+            }
+        } catch (Throwable e) {
+            Log.e(TAG, "无障碍返回键也失败: " + e);
         }
     }
 

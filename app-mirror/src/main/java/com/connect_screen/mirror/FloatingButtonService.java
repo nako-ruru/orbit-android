@@ -18,6 +18,7 @@ import android.widget.ImageView;
 import android.hardware.display.DisplayManager;
 
 import com.connect_screen.mirror.shizuku.ServiceUtils;
+import com.connect_screen.mirror.shizuku.ShizukuUtils;
 
 public class FloatingButtonService extends Service {
     private WindowManager windowManager;
@@ -42,7 +43,14 @@ public class FloatingButtonService extends Service {
     }
 
     public static void startForMirror(Context context) {
-        if (false) {
+        if (context == null) {
+            return;
+        }
+        // 后退按钮只服务于远程操控（注入返回键）。注入通道（Shizuku/无障碍）全部
+        // 不可用时，按钮对远程用户是"点了没反应"的死按钮、对本地用户是干扰——
+        // 直接不显示，比弹任何提示都干净（产品决策：按钮状态即表达）。
+        if (!ShizukuUtils.hasPermission() && TouchpadAccessibilityService.getInstance() == null) {
+            State.log("注入通道不可用（Shizuku/无障碍均未开启），不显示后退按钮");
             return;
         }
         Intent intent = new Intent(context, FloatingButtonService.class);

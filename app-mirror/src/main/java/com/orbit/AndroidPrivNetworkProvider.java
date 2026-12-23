@@ -59,7 +59,7 @@ class AndroidPrivNetwork implements PrivNetwork {
     @Override
     public void start() throws Exception {
         Log.i("AndroidPrivNetwork", "start()");
-        
+
         String ipsJson = Aar.selectCandidateIPs("", "", getLocalIpNetsJson());
 
         JSONObject ipsObj = new JSONObject(ipsJson);
@@ -96,6 +96,9 @@ class AndroidPrivNetwork implements PrivNetwork {
                 [network_identity]
                 network_name = "abc"
                 network_secret = ""
+
+                [flags]
+                proxy_forward_by_system = true
 
                 %s
 

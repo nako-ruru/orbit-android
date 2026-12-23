@@ -21,6 +21,10 @@ public class StreamingSessionCleanup {
         Context context = State.getContext();
         State.log("停止 Moonlight 投屏，开始清理会话状态");
 
+        // 0. 丢弃滞留的任务：会话已结束，任何 Yield 中的任务都不再有恢复的意义，
+        //    否则它会永久占住 currentJob，让下一次连接静默失效。
+        State.discardCurrentJob("投屏会话已结束");
+
         // 隐藏被控 OVERLAY 提示
         SessionNotice.hide();
 

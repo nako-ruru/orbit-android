@@ -33,6 +33,9 @@ public class ProjectViaMoonlight implements Job {
 
     @Override
     public void start() throws YieldException {
+        State.log("ProjectViaMoonlight.start " + width + "x" + height
+                + " projection=" + (State.getMediaProjection() != null)
+                + " mirror=" + (State.mirrorVirtualDisplay != null));
         if (!requestMediaProjectionPermission()) {
             return;
         }
@@ -93,8 +96,15 @@ public class ProjectViaMoonlight implements Job {
             return true;
         }
         if (State.getMediaProjection() != null) {
-            State.log("MediaProjection 已经存在，跳过重复请求");
-            return true;
+            // 令牌可能已经放了很久（进程复用、上一次会话残留）。
+            // AOSP 会在 5 分钟后回收，直接拿去 createVirtualDisplay 会抛
+            // SecurityException 导致整个会话无画面，所以先判可用性。
+            if (State.isMediaProjectionUsable()) {
+                State.log("MediaProjection 已经存在，跳过重复请求");
+                return true;
+            }
+            State.log("MediaProjection 令牌已过期，释放并重新申请授权");
+            State.releaseUsedMediaProjection();
         }
         if (mediaProjectionRequested) {
             State.log("因为未授予投屏权限，跳过任务");
