@@ -78,10 +78,18 @@ jobs:
           ndk-version: r25c # 建议根据你的项目需求选择版本
           add-to-path: true
 
+      - name: Setup CMake 3.31.6
+        run: |
+          curl -fsSL -o /tmp/cmake.tar.gz https://github.com/Kitware/CMake/releases/download/v3.31.6/cmake-3.31.6-linux-x86_64.tar.gz
+          mkdir -p "$HOME/cmake-3.31.6"
+          tar -xzf /tmp/cmake.tar.gz -C "$HOME/cmake-3.31.6" --strip-components=1
+          echo "$HOME/cmake-3.31.6/bin" >> "$GITHUB_PATH"
+          "$HOME/cmake-3.31.6/bin/cmake" --version
+
       # 【新增】解析 Orbit 真实的 Tag 版本号
       - name: Resolve Orbit Version
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.MY_PAT_TOKEN }}
           INPUT_ORBIT_VER: ${{ github.event.inputs.orbit_version }}
         run: |
           TARGET_REPO="nako-ruru/orbit-release"
@@ -129,6 +137,7 @@ jobs:
         env:
           ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
           ORBIT_VERSION: ${{ env.RESOLVED_ORBIT_VERSION }}
+          GH_TOKEN: ${{ secrets.MY_PAT_TOKEN }}
         run: |
           chmod +x ./script/build-rclone.sh
           ./script/build-rclone.sh
