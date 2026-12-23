@@ -21,6 +21,9 @@ public class StreamingSessionCleanup {
         Context context = State.getContext();
         State.log("停止 Moonlight 投屏，开始清理会话状态");
 
+        // 隐藏被控 OVERLAY 提示
+        SessionNotice.hide();
+
         // 1. 先停止音频采集，再等待 native 侧的音频读取线程退出。
         //    restoreVolume() 里会把 AudioRecord stop/release 掉，这样阻塞中的 read 才能返回。
         try {

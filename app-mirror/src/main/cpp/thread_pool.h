@@ -74,6 +74,16 @@ namespace thread_pool_util {
         }
 
         void start(int threads) {
+            // 二次 start（stop/restart 场景）前必须回收旧线程：
+            // 给 joinable 的 std::thread 赋值会直接 std::terminate（'terminating'）。
+            // 配合 stopServer() 先 task_pool.stop()，旧线程已退出，join 立即返回。
+            for (auto &t : _thread) {
+                if (t.joinable()) {
+                    t.join();
+                }
+            }
+            _thread.clear();
+
             _continue = true;
 
             _thread.resize(threads);

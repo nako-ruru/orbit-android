@@ -2,9 +2,6 @@ package com.connect_screen.mirror;
 
 import static android.app.Activity.RESULT_OK;
 
-import android.app.Notification;
-import android.app.NotificationChannel;
-import android.app.NotificationManager;
 import android.app.Service;
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -21,8 +18,6 @@ import android.os.IBinder;
 import android.provider.Settings;
 import android.util.Base64;
 import android.util.Log;
-
-import androidx.core.app.NotificationCompat;
 
 import com.connect_screen.mirror.job.MirrorDisplayMonitor;
 import com.connect_screen.mirror.job.MirrorDisplaylinkMonitor;
@@ -56,8 +51,6 @@ import java.util.Set;
 public class SunshineService extends Service {
     public static final String ACTION_USB_PERMISSION = "com.connect_screen.mirror.USB_PERMISSION";
     public static SunshineService instance;
-    private static final String CHANNEL_ID = "SunshineServiceChannel";
-    private static final int NOTIFICATION_ID = 2;
     private static final String TAG = "SunshineService";
 
     private final BroadcastReceiver usbPermissionReceiver = new BroadcastReceiver() {
@@ -77,13 +70,14 @@ public class SunshineService extends Service {
     public void onCreate() {
         super.onCreate();
         instance = this;
-        createNotificationChannel();
-        startForeground(NOTIFICATION_ID, createNotification());
+        // 串流状态不单独发通知：前台保护挂到全 app 唯一的共享通知上（见 OrbitNotificationCenter），
+        // "屏幕共享中"由系统指示，无需我们重复表达
+        startForeground(com.orbit.OrbitNotificationCenter.NOTIFICATION_ID,
+                com.orbit.OrbitNotificationCenter.build(this, "投屏"));
     }
 
     @Override
     public void onDestroy() {
-        super.onDestroy();
         instance = null;
         releaseWakeLock();
         try {
@@ -92,6 +86,9 @@ public class SunshineService extends Service {
             // ignore
         }
         State.unbindUserService();
+        stopForeground(STOP_FOREGROUND_DETACH);
+        com.orbit.OrbitNotificationCenter.release(this, "投屏");
+        super.onDestroy();
     }
 
     public void releaseWakeLock() {
@@ -119,31 +116,19 @@ public class SunshineService extends Service {
             State.log("SunshineService 收到错误的授权数据");
             State.resumeJob();
         }
+        // onDestroy 会 unbindUserService（重协商的 stopService 会让它常规化）——
+        // 每次 service 启动把它接回去，与 KeepAlive 的 bind 配对；
+        // 接好之前到达的剪贴板事件由 AndroidClipboardProvider 的 null 守卫兜底
+        if (ShizukuUtils.hasPermission() && State.userService == null) {
+            State.log("try start shizuku user service (rebind)");
+            State.bindUserService();
+        }
         if (Pref.getPreventAutoLock()) {
             preventAutoLock();
         }
-        // 在后台线程中启动 Sunshine 服务器
-        String sunshineName = Build.MANUFACTURER + "-" + Build.MODEL;
-        SunshineServer.setSunshineName(sunshineName);
-        probeH265();
-
-        new Thread(() -> {
-            try {
-                SunshineServer.setFileStatePath(SunshineService.this.getFilesDir().getAbsolutePath() + "/sunshine_state.json");
-                writeCertAndKey(SunshineService.this);
-                Log.i("SunshineService", "onStartCommand: 2");
-                new Thread(() -> {
-                    try {
-                        SunshineServer.start();
-                        Log.i("SunshineService", "onStartCommand: 3");
-                    } catch (Throwable e) {
-                        Log.e("SunshineService", "thread quit", e);
-                    }
-                }).start();
-            } catch (Exception e) {
-                Log.e("SunshineService", "初始化网络服务失败", e);
-            }
-        }).start();
+        // Sunshine 服务端常驻在 KeepAliveService 里启动（不依赖投屏授权），
+        // 这里只兜底确保它已启动。
+        startSunshineServer(this);
 
         // 注册 USB 权限广播接收器
         IntentFilter permissionFilter = new IntentFilter(ACTION_USB_PERMISSION);
@@ -161,8 +146,8 @@ public class SunshineService extends Service {
     public void onTaskRemoved(Intent rootIntent) {
         Log.i("SunshineService", "检测到划掉卡片，主动自杀");
 
-        // 1. 停止前台状态（撤销通知）
-        stopForeground(true);
+        // 1. 脱离前台（DETACH：只解除本服务的前台绑定，不撤销共享通知，onDestroy 里 release）
+        stopForeground(STOP_FOREGROUND_DETACH);
 
         // 2. 停止服务自身
         stopSelf();
@@ -193,27 +178,36 @@ public class SunshineService extends Service {
         return null;
     }
 
-    private void createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            NotificationChannel serviceChannel = new NotificationChannel(
-                    CHANNEL_ID,
-                    "Sunshine Service Channel",
-                    NotificationManager.IMPORTANCE_LOW
-            );
-            NotificationManager manager = getSystemService(NotificationManager.class);
-            manager.createNotificationChannel(serviceChannel);
-        }
+    /**
+     * 启动常驻的 Sunshine 服务端（握手/控制/视频服务均在这里，不依赖 MediaProjection）。
+     * 由 KeepAliveService 在 app 启动时调用；SunshineService 里再调用只是兜底。
+     * 投屏授权只用于创建虚拟屏，不再决定服务端端口是否监听。
+     */
+    public static void startSunshineServer(Context context) {
+        String sunshineName = Build.MANUFACTURER + "-" + Build.MODEL;
+        SunshineServer.setSunshineName(sunshineName);
+        probeH265();
+
+        new Thread(() -> {
+            try {
+                SunshineServer.setFileStatePath(context.getFilesDir().getAbsolutePath() + "/sunshine_state.json");
+                writeCertAndKey(context);
+                Log.i("SunshineService", "startSunshineServer: 2");
+                new Thread(() -> {
+                    try {
+                        SunshineServer.startOnce();
+                        Log.i("SunshineService", "startSunshineServer: 3");
+                    } catch (Throwable e) {
+                        Log.e("SunshineService", "sunshine server thread quit", e);
+                    }
+                }).start();
+            } catch (Exception e) {
+                Log.e("SunshineService", "初始化网络服务失败", e);
+            }
+        }).start();
     }
 
-    private Notification createNotification() {
-        return new NotificationCompat.Builder(this, CHANNEL_ID)
-                .setContentTitle("屏易连")
-                .setContentText("Sunshine 服务正在运行")
-                .setSmallIcon(R.mipmap.ic_orbit)
-                .build();
-    }
-
-    private boolean probeH265() {
+    private static boolean probeH265() {
         try {
             // 检查设备是否支持 H.265/HEVC 编码
             android.media.MediaCodecList codecList = new android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS);
@@ -238,7 +232,7 @@ public class SunshineService extends Service {
         }
     }
 
-    private boolean isSupported(MediaCodecInfo codecInfo, String mime) {
+    private static boolean isSupported(MediaCodecInfo codecInfo, String mime) {
         String[] types = codecInfo.getSupportedTypes();
         for (String type : types) {
             if (type.equalsIgnoreCase(mime)) {

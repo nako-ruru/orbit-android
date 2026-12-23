@@ -174,6 +174,13 @@ Java_com_connect_1screen_mirror_job_SunshineServer_setHttpPort(JNIEnv *env, jcla
     config::sunshine.port = (std::uint16_t) port;
 }
 
+// 读回协商端口：config::sunshine.port 是端口的唯一可信源（协商时写入、
+// network.cpp 实际绑定时读取），Java 侧状态机只读不缓存。
+JNIEXPORT jint JNICALL
+Java_com_connect_1screen_mirror_job_SunshineServer_getHttpPort(JNIEnv *env, jclass clazz) {
+    return (jint) config::sunshine.port;
+}
+
 JNIEXPORT void JNICALL
 Java_com_connect_1screen_mirror_job_SunshineServer_submitPin(JNIEnv *env, jclass clazz, jstring pin) {
     const char *pinStr = env->GetStringUTFChars(pin, nullptr);
@@ -315,6 +322,28 @@ Java_com_connect_1screen_mirror_job_SunshineServer_exitServer(JNIEnv *env, jclas
             return JNI_TRUE;
         }
     }
+    return JNI_TRUE;
+}
+
+// stopServer: raise 全局 mail::shutdown —— nvhttp::start（1187 view 等待 → stop 两个
+// http server → join → 返回）与 rtpThread（RTSP）都监听该事件，raise 后 HTTP/HTTPS/RTSP
+// 全部退出、端口释放，SunshineServer.start() 的 httpThread.join 解除、线程结束。
+// 与 exitServer 的区别：exitServer 只 raise broadcast_shutdown（停视频会话），
+// nvhttp/RTSP 不监听它，端口不会释放——不能用于 stop/restart。
+JNIEXPORT jboolean JNICALL
+Java_com_connect_1screen_mirror_job_SunshineServer_stopServer(JNIEnv *env, jclass clazz) {
+    if (!mail::man) {
+        return JNI_FALSE;
+    }
+    auto shutdown_event = mail::man->event<bool>(mail::shutdown);
+    shutdown_event->raise(true);
+    // broadcast_shutdown 让 stream/broadcast 线程也退出（它们不监听 mail::shutdown），
+    // 否则旧 mail::man 析构时这些线程还持有引用。
+    auto broadcast_shutdown_event = mail::man->event<bool>(mail::broadcast_shutdown);
+    broadcast_shutdown_event->raise(true);
+    // 停线程池：否则二次 start 时给 joinable 线程赋值会 std::terminate
+    task_pool.stop();
+    BOOST_LOG(info) << "JNI stopServer: raised mail::shutdown + broadcast_shutdown, task_pool stopped"sv;
     return JNI_TRUE;
 }
 

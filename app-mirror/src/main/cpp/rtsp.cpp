@@ -404,6 +404,17 @@ namespace rtsp_stream {
     }
 
     int bind(net::af_e af, std::uint16_t port, boost::system::error_code &ec) {
+      // This server is a long-lived global. If a previous run left the acceptor
+      // open, open() fails with already_open ("Already open") and the restart
+      // can never bind. Close it before opening a new one.
+      ec.clear();
+      if (acceptor.is_open()) {
+        acceptor.close(ec);
+        if (ec) {
+          return -1;
+        }
+      }
+
       acceptor.open(af == net::IPV4 ? tcp::v4() : tcp::v6(), ec);
       if (ec) {
         return -1;
@@ -435,6 +446,19 @@ namespace rtsp_stream {
     template<class T, class X>
     void iterate(std::chrono::duration<T, X> timeout) {
       io_context.run_one_for(timeout);
+    }
+
+    /**
+     * @brief Close the listening socket so a later bind() in the same process
+     * can reuse/replace it and the port is released promptly on stop.
+     */
+    void stop() {
+      boost::system::error_code ec;
+      acceptor.close(ec);
+
+      if (ec) {
+        BOOST_LOG(error) << "RTSP: Couldn't close acceptor: "sv << ec.message();
+      }
     }
 
     void handle_msg(tcp::socket &sock, launch_session_t &session, msg_t &&req) {
@@ -1118,6 +1142,7 @@ namespace rtsp_stream {
 //      }
     }
 
+    server.stop();
     server.clear();
   }
 

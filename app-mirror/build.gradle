@@ -130,4 +130,14 @@ dependencies {
 
     implementation files('./libs/orbit.aar')
     implementation project(':moonlight')
-} 
+}
+
+// Pin Kotlin bytecode target to 21 to match java.targetCompatibility above.
+// Without this, KGP 2.x derives jvmTarget from the Gradle daemon's JVM
+// (e.g. 22 on JDK 23) and compileDebugKotlin fails the JVM-target check
+// against javac's 21. CI (JDK 21) happens to align by default.
+tasks.withType(org.jetbrains.kotlin.gradle.tasks.KotlinCompile).configureEach {
+    kotlinOptions {
+        jvmTarget = '21'
+    }
+}

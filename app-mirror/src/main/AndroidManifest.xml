@@ -169,7 +169,11 @@
         <activity
             android:name="com.orbit.ProjectionPermissionActivity"
             android:launchMode="singleTop"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            android:exported="true"
             android:theme="@style/Theme.NotificationExtensionActivity" />
+
     </application>
 
     <queries>

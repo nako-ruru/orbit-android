@@ -46,7 +46,9 @@ public class AndroidClipboardProvider implements ClipboardProvider {
 
             if (data.getText() != null && !data.getText().isEmpty()) {
                 // ==================== 【文本类型】 ====================
-                if (ShizukuUtils.hasPermission()) {
+                // userService 可能为 null（service 重协商 unbind 后、binder 死亡等）——
+                // 拿不到就走本地写入，绝不让剪贴板同步崩掉整个进程
+                if (ShizukuUtils.hasPermission() && State.userService != null) {
                     State.userService.setClipboardData(data.getText(), null);
                 } else {
                     ClipData clip = ClipData.newPlainText("text", data.getText());
@@ -63,7 +65,7 @@ public class AndroidClipboardProvider implements ClipboardProvider {
                     fos.flush();
                 }
 
-                if (ShizukuUtils.hasPermission()) {
+                if (ShizukuUtils.hasPermission() && State.userService != null) {
                     // Shizuku 环境：直接把合并后的外部缓存绝对路径丢给 AIDL 接口
                     State.userService.setClipboardData(null, cacheFile.getAbsolutePath());
                 } else {
