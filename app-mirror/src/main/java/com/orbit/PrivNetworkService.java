@@ -13,39 +13,19 @@ public class PrivNetworkService extends VpnService {
     @Override
     public void onCreate() {
         super.onCreate();
-        // 第一步：【必须】先创建并注册通知渠道
-        String channelId = "VPN_CHANNEL";
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-            android.app.NotificationChannel channel = new android.app.NotificationChannel(
-                    channelId,
-                    "VPN Service Status",
-                    android.app.NotificationManager.IMPORTANCE_LOW);
-
-            android.app.NotificationManager manager = getSystemService(android.app.NotificationManager.class);
-            if (manager != null) {
-                manager.createNotificationChannel(channel);
-            }
-        }
-
-        // 第二步：构建通知（确保 ID 匹配）
-        android.app.Notification notification = new android.app.Notification.Builder(this, channelId)
-                .setContentTitle("Nebula VPN")
-                .setContentText("VPN 正在运行中...")
-                .setSmallIcon(android.R.drawable.ic_dialog_info) // 使用系统内置图标
-                .setOngoing(true) // 前台服务通知建议设为正在进行
-                .build();
-
-        // 第三步：【必须】启动前台服务，且 ID 不能为 0
+        // 前台通知与其他服务共用一条（见 OrbitNotificationCenter）
         try {
             if (android.os.Build.VERSION.SDK_INT >= 34) {
-                startForeground(1001, notification,
+                startForeground(OrbitNotificationCenter.NOTIFICATION_ID,
+                        OrbitNotificationCenter.build(this, "PrivNetwork"),
                         android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
             } else {
-                startForeground(1001, notification);
+                startForeground(OrbitNotificationCenter.NOTIFICATION_ID,
+                        OrbitNotificationCenter.build(this, "PrivNetwork"));
             }
         } catch (Exception e) {
             // 如果这里还崩，说明 AndroidManifest.xml 里的 foregroundServiceType 没写对
-            android.util.Log.e("VPN", "启动前台服务失败: " + e.getMessage());
+            android.util.Log.e("PrivNetwork", "启动前台服务失败: " + e.getMessage());
         }
     }
 
@@ -87,12 +67,14 @@ public class PrivNetworkService extends VpnService {
 
     @Override
     public void onDestroy() {
-        super.onDestroy();
         try {
             if (vpnInterface != null) {
                 vpnInterface.close();
             }
         } catch (Exception ignored) {}
+        stopForeground(STOP_FOREGROUND_DETACH);
+        OrbitNotificationCenter.release(this, "PrivNetwork");
+        super.onDestroy();
     }
 
     private static final IpRange[] PRIV_IP_PREFIXES = new IpRange[] {

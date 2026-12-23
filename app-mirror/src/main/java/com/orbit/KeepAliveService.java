@@ -1,25 +1,16 @@
 package com.orbit; // 请务必修改为你自己的包名
 
-import android.app.Notification;
-import android.app.NotificationChannel;
-import android.app.NotificationManager;
 import android.app.Service;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
-import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.PowerManager;
-import android.util.Log;
 
-import androidx.core.app.NotificationCompat;
-
-import com.connect_screen.mirror.R;
 import com.connect_screen.mirror.State;
 import com.connect_screen.mirror.shizuku.ShizukuUtils;
 
 public class KeepAliveService extends Service {
-    private static final String CHANNEL_ID = "keep_alive_channel";
     private PowerManager.WakeLock wakeLock = null;
     @Override
     public void onCreate() {
@@ -36,34 +27,24 @@ public class KeepAliveService extends Service {
         // 建议加上超时或者在 onDestroy 中手动释放
         wakeLock.acquire();
 
-        // 创建通知渠道（Android 8.0+ 必须）
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            NotificationChannel channel = new NotificationChannel(
-                    CHANNEL_ID, "无人值守守护进程", NotificationManager.IMPORTANCE_LOW);
-            NotificationManager manager = getSystemService(NotificationManager.class);
-            if (manager != null) manager.createNotificationChannel(channel);
-        }
-
-        // 构建通知
-        Notification notification = new NotificationCompat.Builder(this, CHANNEL_ID)
-                .setContentTitle("服务运行中")
-                .setContentText("正在保持连接...")
-                .setSmallIcon(android.R.drawable.ic_lock_idle_low_battery)
-                .build();
-
-        // 【关键】启动为前台服务
+        // 【关键】启动为前台服务（通知与其他前台服务共用一条，见 OrbitNotificationCenter）
         // 这一步能让你的 Go 协程在后台不被冷冻
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
             startForeground(
-                    5,
-                    createNotification(),
+                    OrbitNotificationCenter.NOTIFICATION_ID,
+                    OrbitNotificationCenter.build(this, "后台守护"),
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING
             );
         } else {
-            startForeground(5, createNotification());
+            startForeground(OrbitNotificationCenter.NOTIFICATION_ID,
+                    OrbitNotificationCenter.build(this, "后台守护"));
         }
 
         OrbitApplication.test(this, "1");
+
+        // Sunshine 服务端常驻启动：握手/控制端口与投屏授权解耦，
+        // 否则授权一丢，端口就死，客户端连预检都过不去（死锁）。
+        com.connect_screen.mirror.SunshineService.startSunshineServer(this);
     }
 
     @Override
@@ -80,8 +61,7 @@ public class KeepAliveService extends Service {
 
     @Override
     public void onTaskRemoved(Intent rootIntent) {
-        // 2. 停止服务自身
-        stopSelf();
+        // 划掉任务时不停止保活服务：否则后台会彻底失联（连接请求进不来）。
         super.onTaskRemoved(rootIntent);
     }
 
@@ -92,15 +72,9 @@ public class KeepAliveService extends Service {
             wakeLock.release();
             wakeLock = null;
         }
+        stopForeground(STOP_FOREGROUND_DETACH);
+        OrbitNotificationCenter.release(this, "后台守护");
         super.onDestroy();
-    }
-
-    private Notification createNotification() {
-        return new NotificationCompat.Builder(this, CHANNEL_ID)
-                .setContentTitle("屏易连")
-                .setContentText("Sunshine 服务正在运行")
-                .setSmallIcon(R.mipmap.ic_orbit)
-                .build();
     }
 
     @Override
